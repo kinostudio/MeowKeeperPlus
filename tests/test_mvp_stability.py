@@ -112,7 +112,9 @@ class MvpStabilityTests(unittest.TestCase):
                     raise PermissionError("in use")
                 return unlink(p, *args, **kwargs)
             with patch.object(Path, "unlink", remove):
-                result = cleanup_retained_files(root, max_age_days=30)
+                result = cleanup_retained_files(
+                    root, max_age_days=30, now=datetime.now(timezone.utc) + timedelta(seconds=1)
+                )
             self.assertTrue(locked.exists())
             self.assertFalse(other.exists())
             self.assertEqual(result.skipped_busy, (str(locked),))

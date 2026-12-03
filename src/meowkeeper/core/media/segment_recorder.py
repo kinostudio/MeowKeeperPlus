@@ -170,7 +170,8 @@ class SegmentRecorder:
         self._terminate_process()
         if wait and self._watcher is not None and self._watcher is not threading.current_thread():
             self._watcher.join(timeout=5.0)
-        self.ring_buffer.scan()
+        if self._session_dir is not None:
+            self.ring_buffer.scan(session=self._session_dir)
         self._watcher = None
 
     close = stop
@@ -196,14 +197,16 @@ class SegmentRecorder:
     def _watch(self) -> None:
         retry_number = 0
         while not self._stop.is_set():
-            self.ring_buffer.scan()
+            if self._session_dir is not None:
+                self.ring_buffer.scan(session=self._session_dir)
             process = self._process
             if process is None or process.poll() is None:
                 self._stop.wait(self.poll_interval_seconds)
                 continue
             return_code = process.returncode
             self._process = None
-            self.ring_buffer.scan()
+            if self._session_dir is not None:
+                self.ring_buffer.scan(session=self._session_dir)
             if self._stop.is_set():
                 break
             if return_code == 0 and not self._is_network_source:

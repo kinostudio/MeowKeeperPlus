@@ -62,6 +62,15 @@ class Phase2EventVideoTests(unittest.TestCase):
         self.doCleanups()
         self.temporary.cleanup()
 
+    def test_rtsp_ingest_keeps_timeout_without_wallclock_timestamp_override(self) -> None:
+        ring = DiskSegmentRingBuffer(self.root / "ring", retention_seconds=60)
+        ingest = FfmpegMediaIngest("rtsp://127.0.0.1:8554/xiaomi_camera_3", ring, ffmpeg_path=str(self.ffmpeg))
+
+        command = ingest.build_command("rtsp://127.0.0.1:8554/xiaomi_camera_3", stream_copy=False)
+
+        self.assertEqual(command[command.index("-timeout") + 1], "15000000")
+        self.assertNotIn("-use_wallclock_as_timestamps", command)
+
     def test_network_ingest_reconnects_after_clean_eof(self) -> None:
         class FakeProcess:
             returncode = 0
@@ -81,6 +90,8 @@ class Phase2EventVideoTests(unittest.TestCase):
 
         source = "rtsp://127.0.0.1:28554/test"
         ring = DiskSegmentRingBuffer(self.root / "ring", retention_seconds=60)
+        scan = Mock(wraps=ring.scan)
+        ring.scan = scan
         ingest = FfmpegMediaIngest(
             source, ring, ffmpeg_path=str(self.ffmpeg), popen=popen,
             sleep=lambda _seconds: None,
@@ -90,6 +101,9 @@ class Phase2EventVideoTests(unittest.TestCase):
         self.assertEqual(len(frames), 2)
         self.assertEqual(len(launches), 2)
         self.assertEqual(ingest.restart_count, 1)
+        self.assertEqual(len(tuple(ring.directory.glob("ingest_*"))), 2)
+        self.assertEqual(sum(not call.kwargs for call in scan.call_args_list), 1)
+        self.assertTrue(all(call.kwargs.get("session") is not None for call in scan.call_args_list[1:]))
 
     def test_network_ingest_keeps_reconnecting_after_default_retry_count(self) -> None:
         class FakeProcess:

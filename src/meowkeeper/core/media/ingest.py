@@ -102,7 +102,7 @@ class FfmpegMediaIngest:
         output_pattern = session / "segment_%08d.ts"
         command = [self.ffmpeg_path, "-hide_banner", "-loglevel", "error", "-nostdin"]
         if not input_from_pipe and urlsplit(stream_url).scheme.lower() in {"rtsp", "rtsps"}:
-            command.extend(["-rtsp_transport", "tcp"])
+            command.extend(["-rtsp_transport", "tcp", "-timeout", "15000000"])
         command.extend(
             [
                 "-i",
@@ -188,8 +188,6 @@ class FfmpegMediaIngest:
         if not self.ffmpeg_path:
             raise MediaSourceError("找不到 FFmpeg，無法啟動單一媒體 ingest。")
         resolved = resolved or resolve_source(self.source_url, resolver=self.resolver)
-        self._session_dir = self.ring_buffer.directory / f"ingest_{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S%f')}"
-        self._session_dir.mkdir(parents=True, exist_ok=True)
         self._fallback_attempted = False
         count = 0
         retries = 0
@@ -208,6 +206,7 @@ class FfmpegMediaIngest:
                     "來源影片編碼不適用 MPEG-TS；事件快取改用 640 像素、最高 5 FPS 的低負載 H.264 轉碼。"
                 )
         resolve_again = False
+        self.ring_buffer.scan()
         while True:
             if self._closed.is_set():
                 return
@@ -219,6 +218,8 @@ class FfmpegMediaIngest:
                 resolve_again = False
             if self._closed.is_set():
                 return
+            self._session_dir = self.ring_buffer.directory / f"ingest_{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S%f')}"
+            self._session_dir.mkdir(parents=True, exist_ok=True)
             upstream = None
             input_from_pipe = is_youtube and hasattr(self.resolver, "start_download_process")
             if input_from_pipe:
@@ -252,7 +253,7 @@ class FfmpegMediaIngest:
             try:
                 for jpeg in iter_jpeg_frames(process.stdout):
                     count += 1
-                    self.ring_buffer.scan()
+                    self.ring_buffer.scan(session=self._session_dir)
                     yield FramePacket(count, datetime.now(timezone.utc), self.source_url, jpeg)
                     if max_frames is not None and count >= max_frames:
                         return

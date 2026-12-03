@@ -9,6 +9,65 @@ from meowkeeper.core.media.ring_buffer import DiskSegmentRingBuffer
 
 
 class SegmentTimingTests(unittest.TestCase):
+    def test_session_scan_does_not_walk_other_cache_sessions(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            ring = DiskSegmentRingBuffer(root / "ring", segment_seconds=1)
+            history = ring.directory / "ingest_old"
+            active = ring.directory / "ingest_active"
+            now = datetime.now(timezone.utc)
+            for session in (history, active):
+                session.mkdir()
+                for index, age in enumerate((2, 0)):
+                    path = session / f"segment_{index:08d}.ts"
+                    path.write_bytes(b"segment")
+                    stamp = (now - timedelta(seconds=age)).timestamp()
+                    os.utime(path, (stamp, stamp))
+                (session / "segments.csv").write_text(
+                    "segment_00000000.ts,0,1\n", encoding="utf-8"
+                )
+            ring.begin_session(active, realtime=True)
+
+            records = ring.scan(session=active)
+
+            self.assertEqual([record.path for record in records], [active / "segment_00000000.ts"])
+            self.assertEqual([record.path for record in ring.index.all()], [active / "segment_00000000.ts"])
+
+    def test_scan_active_sessions_only_refreshes_registered_writers(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            ring = DiskSegmentRingBuffer(root / "ring", segment_seconds=1)
+            active = ring.directory / "ingest_active"
+            inactive = ring.directory / "ingest_inactive"
+            now = datetime.now(timezone.utc)
+            for session in (active, inactive):
+                session.mkdir()
+                for index in range(2):
+                    path = session / f"segment_{index:08d}.ts"
+                    path.write_bytes(b"segment")
+                    stamp = (now - timedelta(seconds=2 - index)).timestamp()
+                    os.utime(path, (stamp, stamp))
+                (session / "segments.csv").write_text(
+                    "segment_00000000.ts,0,1\n", encoding="utf-8"
+                )
+            ring.begin_session(active, realtime=True)
+
+            records = ring.scan_active_sessions()
+
+            self.assertEqual([record.path for record in records], [active / "segment_00000000.ts"])
+            self.assertNotIn(inactive / "segment_00000000.ts", [record.path for record in ring.index.all()])
+
+    def test_scoped_scan_rejects_directory_outside_cache(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            ring = DiskSegmentRingBuffer(root / "ring")
+            outside = root / "outside"
+            outside.mkdir()
+            (outside / "segment.ts").write_bytes(b"segment")
+
+            self.assertEqual(ring.scan(session=outside), ())
+            self.assertEqual(ring.index.all(), ())
+
     def test_three_second_gop_selects_early_boundary(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

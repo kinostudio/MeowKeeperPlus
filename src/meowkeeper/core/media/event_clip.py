@@ -341,7 +341,7 @@ class EventClipService:
         try:
             if post_seconds:
                 self._wait_until(trigger + timedelta(seconds=post_seconds))
-                self.ring_buffer.scan()
+                self.ring_buffer.scan_active_sessions()
                 self._acquire_missing(
                     references,
                     self.ring_buffer.index.between(
@@ -819,7 +819,7 @@ class EventClipService:
         deadline = time.monotonic() + self.segment_finalize_wait_seconds
         tolerance = timedelta(seconds=self.ring_buffer.segment_seconds)
         while True:
-            self.ring_buffer.scan()
+            self.ring_buffer.scan_active_sessions()
             self._acquire_missing(target, self.ring_buffer.index.between(start_at, end_at))
             latest_end = max((record.end_at for record in target), default=None)
             if latest_end is not None and latest_end >= end_at - tolerance:

@@ -93,7 +93,7 @@ class DiskSegmentRingBuffer:
             self._writing_sessions.discard(session)
         try:
             self._remove_empty_segments(session)
-            self.scan()
+            self.scan(session=session)
         finally:
             with self._lock:
                 self._realtime_sessions.discard(session)
@@ -193,10 +193,19 @@ class DiskSegmentRingBuffer:
         except (OverflowError, OSError, TypeError, ValueError):
             return None
 
-    def scan(self) -> tuple[SegmentRecord, ...]:
-        """掃描快取目錄（含 FFmpeg session 子目錄）並加入新分段。"""
+    def scan(self, session: str | Path | None = None) -> tuple[SegmentRecord, ...]:
+        """掃描快取目錄，或只掃描指定的活動 session。"""
 
-        if not self.enabled or not self.directory.exists():
+        if not self.enabled:
+            return ()
+        scan_root = self.directory
+        if session is not None:
+            scan_root = Path(session).resolve()
+            try:
+                scan_root.relative_to(self.directory)
+            except ValueError:
+                return ()
+        if not scan_root.is_dir():
             return ()
         records: list[SegmentRecord] = []
         pending: dict[Path, list[Path]] = defaultdict(list)
@@ -204,10 +213,14 @@ class DiskSegmentRingBuffer:
             writing_sessions = set(self._writing_sessions)
             realtime_sessions = set(self._realtime_sessions)
             session_started_at = dict(self._session_started_at)
-        for candidate in self.directory.rglob("*"):
+        for candidate in scan_root.rglob("*"):
             if not candidate.is_file() or candidate.suffix.lower() not in self.ALLOWED_SUFFIXES:
                 continue
-            candidate = candidate.resolve()
+            try:
+                candidate = candidate.resolve()
+                candidate.relative_to(self.directory)
+            except (OSError, RuntimeError, ValueError):
+                continue
             if candidate in self._active_paths:
                 continue
             existing = self.index.get(candidate)
@@ -221,19 +234,19 @@ class DiskSegmentRingBuffer:
                 # treating every segment as overlapping the current instant.
                 pending[candidate.parent].append(candidate)
         now = datetime.now(timezone.utc)
-        for session, candidates in pending.items():
-            durations = self._segment_durations(session)
+        for current_session, candidates in pending.items():
+            durations = self._segment_durations(current_session)
             candidates.sort(key=lambda item: item.name)
-            if session in writing_sessions:
+            if current_session in writing_sessions:
                 # FFmpeg may have written bytes to its newest file without
                 # completing it. A newer numbered file proves the prior one
                 # has been closed; the last one remains unavailable to clips.
                 candidates = candidates[:-1]
-            existing_session = [item for item in self.index.all() if item.path.parent == session]
+            existing_session = [item for item in self.index.all() if item.path.parent == current_session]
             if existing_session:
                 next_start = max(item.end_at for item in existing_session)
-            elif session in session_started_at and session not in writing_sessions:
-                next_start = session_started_at[session]
+            elif current_session in session_started_at and current_session not in writing_sessions:
+                next_start = session_started_at[current_session]
             else:
                 next_start = now - timedelta(seconds=len(candidates) * self.segment_seconds)
             for index, candidate in enumerate(candidates):
@@ -242,7 +255,7 @@ class DiskSegmentRingBuffer:
                     continue
                 captured_at = next_start
                 duration_seconds = durations[candidate.name] if durations is not None else self.segment_seconds
-                if session in realtime_sessions:
+                if current_session in realtime_sessions:
                     try:
                         modified_at = candidate.stat().st_mtime
                     except OSError:
@@ -250,7 +263,7 @@ class DiskSegmentRingBuffer:
                     captured_at = self._captured_at_from_mtime(modified_at, duration_seconds)
                     if captured_at is None:
                         continue
-                elif durations is None and session in session_started_at and session not in writing_sessions and index == len(candidates) - 1:
+                elif durations is None and current_session in session_started_at and current_session not in writing_sessions and index == len(candidates) - 1:
                     # Stream-copy segmentation can leave one TS file open for
                     # an entire long GOP.  When the writer exits, span the
                     # final record to the session end so events observed while
@@ -269,6 +282,17 @@ class DiskSegmentRingBuffer:
         self.index.prune_missing()
         self.rotate()
         return tuple(records)
+
+    def scan_active_sessions(self) -> tuple[SegmentRecord, ...]:
+        """Refresh only writers currently registered with the ring buffer."""
+
+        with self._lock:
+            sessions = tuple(self._writing_sessions)
+        return tuple(
+            record
+            for session in sessions
+            for record in self.scan(session=session)
+        )
 
     @staticmethod
     def _segment_durations(session: Path) -> dict[str, float] | None:
